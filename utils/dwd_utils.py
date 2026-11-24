@@ -252,9 +252,17 @@ def aggregate_dfs(file_paths, station, quell_id, ds_type, logger, cutoff_date=No
         if station in fp:
             file_paths_for_station.append(fp)
 
-    for idx, fp in enumerate(file_paths_for_station):
+    df_l = []
+    for fp in file_paths_for_station:
         logger.info(f"Lade df aus {fp}")
         df = pd.read_csv(fp, sep=";")
+        df_l.append(df)
+
+    if ds_type == '10_minutes':
+        common_timerange = find_common_timerange(df_l)
+
+    df_merged = None
+    for idx, df in enumerate(df_l):
         df.columns = df.columns.str.strip()
 
         # check for specific columns and drop them
@@ -264,10 +272,19 @@ def aggregate_dfs(file_paths, station, quell_id, ds_type, logger, cutoff_date=No
 
         df.drop(columns=to_drop, inplace=True)
 
-        if idx == 0:
+        # filter by common timerange
+        if ds_type == '10_minutes':
+            df["timestamp"] = pd.to_datetime(df["MESS_DATUM"], format="%Y%m%d%H%M")
+            df = df[(df["timestamp"] >= common_timerange[0]) & (df["timestamp"] <= common_timerange[1])]
+            df.drop(columns=["timestamp"], inplace=True)
+
+        # merge dataframes
+        if df_merged is None and not df.empty:
             df_merged = df
-        else:
+        elif not df.empty: 
             df_merged = pd.merge(df_merged, df, on=["MESS_DATUM"])
+        else:
+            continue
 
     df_merged["quell_id"] = quell_id
 
@@ -307,6 +324,25 @@ def aggregate_dfs(file_paths, station, quell_id, ds_type, logger, cutoff_date=No
     df_merged.sort_values(by=["messzeit_UTC"], inplace=True)
     df_merged.reset_index(drop=True, inplace=True)
     return df_merged
+
+def find_common_timerange(df_list):
+    """
+    Find most common timerange across a list of dataframes.
+    Returns the minimum and maximum timestamps as a tuple.
+    """
+    timeranges = {}
+    for df in df_list:
+        first = df["MESS_DATUM"].iloc[0]
+        last = df["MESS_DATUM"].iloc[-1]
+        timeranges[(first, last)] = timeranges.get((first, last), 0) + 1
+
+    # find the most common timerange
+    most_common_timerange = max(timeranges, key=timeranges.get)
+
+    # convert to datetime
+    most_common_timerange = (pd.to_datetime(most_common_timerange[0], format="%Y%m%d%H%M"), 
+                             pd.to_datetime(most_common_timerange[1], format="%Y%m%d%H%M"))
+    return most_common_timerange
 
 def replace_values(df):
     df.replace('---', json.loads('null'), inplace=True)
